@@ -141,4 +141,81 @@ class AXI_Monitor;
 endclass
 
 class AXI_Scoreboard;
+    int num_transactions;
+    mailbox #(AXI_Transaction) m2s_slave;
+    mailbox #(AXI_Transaction) m2s_master;
+
+    //Reference queue to hold expected values
+    bit [7:0] ref_queue [$];
+
+    //Variable to keep track of the number of errors
+    int errors = 0;
+
+    //Expected Output
+    bit [7:0] exp_op;
+
+    //Successful operation counter
+    int success = 0;
+
+    function new (int num_transactions, mailbox #(AXI_Transaction) m2s_slave, mailbox #(AXI_Transaction) m2s_master);
+    this.num_transactions = num_transactions;
+    this.m2s_slave = m2s_slave;
+    this.m2s_master = m2s_master;
+    endfunction
+
+    task run();
+    AXI_Transaction t;
+
+    fork
+        //Slave Side
+        forever
+        begin
+            m2s_slave.get (t);
+            ref_queue.push_back (t.op);
+        end
+
+        //Master Side
+        forever
+        begin
+            m2s_master.get (t);
+
+            if (!ref_queue.size())
+            begin
+                $display ("Underflow");
+                errors += 1;
+            end
+            else
+            begin
+                exp_op = ref_queue.pop_front();
+                if (exp_op !== t.op)
+                    begin
+                        $display ("Output mismatch");
+                        errors += 1;
+                    end
+                else
+                    success += 1;
+            end
+            if (success + errors == num_transactions)
+                break;
+        end
+    join_any
+    disable fork;
+
+    //Checking if the reference queue is empty or not
+    if (ref_queue.size() != 0)
+    begin
+        $display ("The reference queue is not empty and %0d elements are remaining", ref_queue.size());
+        errors += ref_queue.size();
+    end
+
+    //Report
+    $display ("Total number of transactions = %0d", num_transactions);
+    $display ("Total number of verifications done = %0d", success);
+    $display ("Total number of errors = %0d", errors);
+
+    if (errors > 0)
+        $display ("Fail, No. of errors = %0d", errors);
+    else
+        $display ("Pass, No. of errors = %0d", errors);
+    endtask
 endclass
