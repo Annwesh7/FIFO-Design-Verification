@@ -1,4 +1,34 @@
-class AXI_Transaction;
+module FIFO_AXI_tb_sv;
+    logic clk, rst;
+    logic s_tvalid;
+    logic [7:0] s_tdata;
+    logic s_tready;
+    logic m_tvalid;
+    logic [7:0] m_tdata;
+    logic m_tready;
+
+    FIFO_AXI_wrapper FIFO_AXI (.clock (clk), .reset (rst), .s_tvalid (s_tvalid), .s_tdata (s_tdata), .s_tready (s_tready), .m_tvalid (m_tvalid), .m_tdata (m_tdata), .m_tready (m_tready));
+
+    //Generating clock
+    initial
+    begin
+        clk = 1'b0;
+        forever
+        begin
+            #5;
+            clk = ~clk;
+        end
+    end
+
+    //Asserting reset
+    initial
+    begin
+        rst = 1'b0;
+        #20;
+        rst = 1'b1;
+    end
+
+    class AXI_Transaction;
     //Slave side stimulus
     rand logic [7:0] ip;        //data to push in the FIFO
     rand logic [7:0] s_tdelay;  //delay before asserting s_tvalid for handshake with s_tready
@@ -13,9 +43,9 @@ class AXI_Transaction;
     //Declaring a range for the delays because any random delay would create long "no action" periods
     constraint s_tdelay_range {s_tdelay inside {[0:3]};}
     constraint m_tdelay_range {m_tdelay inside {[0:3]};}
-endclass
+    endclass
 
-class AXI_Generator;
+    class AXI_Generator;
     int num_transactions;
     mailbox #(AXI_Transaction) g2md;
     mailbox #(AXI_Transaction) g2sd;
@@ -41,9 +71,9 @@ class AXI_Generator;
                 $display ("Randomization Failed at transaction %0d", i);
         end
     endtask
-endclass
+    endclass
 
-class AXI_SlaveDriver;
+    class AXI_SlaveDriver;
     int num_transactions;
     mailbox #(AXI_Transaction) g2sd;
 
@@ -58,10 +88,13 @@ class AXI_SlaveDriver;
     for (int i = 0; i < num_transactions; i++)
     begin
         g2sd.get(t);
+        //$display("[%0t] DRIVER iter %0d: ip=%h s_tdelay=%0d", $time, i, t.ip, t.s_tdelay);
         
         //Idle phase
         s_tvalid = 0;
         repeat (t.s_tdelay) @ (posedge clk);
+
+        #1;
 
         //Offer phase
         s_tvalid = 1;
@@ -71,14 +104,16 @@ class AXI_SlaveDriver;
         do @ (posedge clk);
         while (!s_tready);
 
+        #1;
+
         //Release phase
         s_tvalid = 0;
         s_tdata = 0;
     end
     endtask
-endclass
+    endclass
 
-class AXI_MasterDriver;
+    class AXI_MasterDriver;
     int num_transactions;
     mailbox #(AXI_Transaction) g2md;
 
@@ -98,18 +133,25 @@ class AXI_MasterDriver;
         m_tready = 0;
         repeat (t.m_tdelay) @ (posedge clk);
 
+        #1;
+
         //Handshake phase
         m_tready = 1;
         do @ (posedge clk);
         while (!m_tvalid);
 
+        #1;
+
         //Release phase
         m_tready = 0;
     end
     endtask
-endclass
+    endclass
 
-class AXI_Monitor;
+    class AXI_Monitor;
+    int slave_count = 0;
+    int master_count = 0;
+    
     mailbox #(AXI_Transaction) m2s_slave;
     mailbox #(AXI_Transaction) m2s_master;
 
@@ -119,28 +161,33 @@ class AXI_Monitor;
     endfunction
 
     task run ();
-    AXI_Transaction t;
 
         forever
         begin
             @ (posedge clk);
             if (s_tready && s_tvalid)
             begin
+                AXI_Transaction t;
+                slave_count++;
+                $display("[%0t] SLAVE handshake #%0d: data=%h", $time, slave_count, s_tdata);
                 t = new ();
                 t.op = s_tdata;
                 m2s_slave.put(t);
             end
             if (m_tready && m_tvalid)
             begin
+                AXI_Transaction t;
+                master_count++;
+                $display("[%0t] MASTER handshake #%0d: data=%h", $time, master_count, m_tdata);
                 t = new ();
                 t.op = m_tdata;
                 m2s_master.put(t);
             end
         end
     endtask
-endclass
+    endclass
 
-class AXI_Scoreboard;
+    class AXI_Scoreboard;
     int num_transactions;
     mailbox #(AXI_Transaction) m2s_slave;
     mailbox #(AXI_Transaction) m2s_master;
@@ -164,12 +211,12 @@ class AXI_Scoreboard;
     endfunction
 
     task run();
-    AXI_Transaction t;
 
     fork
         //Slave Side
         forever
         begin
+            AXI_Transaction t;
             m2s_slave.get (t);
             ref_queue.push_back (t.op);
         end
@@ -177,6 +224,7 @@ class AXI_Scoreboard;
         //Master Side
         forever
         begin
+            AXI_Transaction t;
             m2s_master.get (t);
 
             if (!ref_queue.size())
@@ -218,4 +266,54 @@ class AXI_Scoreboard;
     else
         $display ("Pass, No. of errors = %0d", errors);
     endtask
-endclass
+    endclass
+
+    //Declaring mailbox handles
+    mailbox #(AXI_Transaction) g2sd;
+    mailbox #(AXI_Transaction) g2md;
+    mailbox #(AXI_Transaction) m2s_slave;
+    mailbox #(AXI_Transaction) m2s_master;
+
+    //Declaring class handles
+    AXI_Generator gen;
+    AXI_SlaveDriver sd;
+    AXI_MasterDriver md;
+    AXI_Monitor mn;
+    AXI_Scoreboard sb;
+
+    //Number of transactions
+    int num_transactions = 100;
+
+    //Main block
+    initial
+    begin
+        //Creating mailbox instances
+        g2sd = new ();
+        g2md = new ();
+        m2s_slave = new ();
+        m2s_master = new ();
+
+        //Creating class instances
+        gen = new (num_transactions, g2md, g2sd);
+        sd = new (num_transactions, g2sd);
+        md = new (num_transactions, g2md);
+        mn = new (m2s_slave, m2s_master);
+        sb = new (num_transactions, m2s_slave, m2s_master);
+
+        //Delay for reset to assert
+        wait (rst == 1); 
+        @ (posedge clk);
+
+        fork
+            gen.run ();
+            sd.run ();
+            md.run ();
+            mn.run ();
+        join_none
+
+        sb.run ();
+        disable fork;
+
+        $finish;
+    end
+endmodule
